@@ -58,10 +58,3 @@ class TaskResponse(TaskBase):
 class TasksClearResponse(BaseModel):
     deleted_count: int
     message: str
-
-class CLIAddTask(BaseModel):
-    title: str
-    description: Optional[str] = None
-    priority: Literal["low", "medium", "high"] = "medium"
-    deadline: Optional[datetime] = None
-    username: Optional[str] = None

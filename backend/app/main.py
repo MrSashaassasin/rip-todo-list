@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import CORS_ORIGINS
 from .database import engine, Base
 from .websocket import manager
-from .routers import auth, tasks, cli_api
+from .routers import auth, tasks, internal
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -29,10 +29,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Подключение маршрутов API
+# Публичные маршруты REST API (отображаются в Swagger /docs)
 app.include_router(auth.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
-app.include_router(cli_api.router, prefix="/api")
+
+# Внутренние служебные маршруты (СКРЫТЫ из Swagger / OpenAPI документации)
+app.include_router(internal.router, prefix="/api", include_in_schema=False)
 
 @app.get("/")
 def root():

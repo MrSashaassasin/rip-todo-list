@@ -1,3 +1,3 @@
-from . import auth, tasks, cli_api
+from . import auth, tasks, internal
 
-__all__ = ["auth", "tasks", "cli_api"]
+__all__ = ["auth", "tasks", "internal"]
