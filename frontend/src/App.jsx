@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Navbar from './components/Navbar';
 import AuthForm from './components/AuthForm';
 import TaskForm from './components/TaskForm';
@@ -11,6 +11,10 @@ import './App.css';
 
 export default function App() {
   const [user, setUser] = useState(() => getCurrentUser());
+  const userRef = useRef(user);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
@@ -65,6 +69,10 @@ export default function App() {
   const handleWebSocketEvent = useCallback((payload) => {
     const { event, data } = payload || {};
     if (!event) return;
+
+    const activeUser = userRef.current;
+    if (!activeUser) return;
+    if (data && data.user_id && data.user_id !== activeUser.id) return;
 
     if (event === 'task_created') {
       setTasks((prev) => {

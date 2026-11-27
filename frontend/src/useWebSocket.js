@@ -10,6 +10,7 @@ export function useTaskWebSocket(onTaskEvent) {
   const socketRef = useRef(null);
   const reconnectTimeoutRef = useRef(null);
   const onTaskEventRef = useRef(onTaskEvent);
+  const isMountedRef = useRef(false);
 
   // Всегда сохраняем актуальный коллбэк без лишних переподключений
   useEffect(() => {
@@ -17,13 +18,16 @@ export function useTaskWebSocket(onTaskEvent) {
   }, [onTaskEvent]);
 
   const connect = useCallback(() => {
+    if (!isMountedRef.current) return;
     const wsUrl = getWsUrl();
     try {
       const ws = new WebSocket(wsUrl);
       socketRef.current = ws;
 
       ws.onopen = () => {
-        setIsConnected(true);
+        if (isMountedRef.current) {
+          setIsConnected(true);
+        }
       };
 
       ws.onmessage = (event) => {
@@ -38,6 +42,7 @@ export function useTaskWebSocket(onTaskEvent) {
       };
 
       ws.onclose = () => {
+        if (!isMountedRef.current) return;
         setIsConnected(false);
         // Автоматический реконнект через 3 секунды
         reconnectTimeoutRef.current = setTimeout(() => {
@@ -49,6 +54,7 @@ export function useTaskWebSocket(onTaskEvent) {
         ws.close();
       };
     } catch {
+      if (!isMountedRef.current) return;
       setIsConnected(false);
       reconnectTimeoutRef.current = setTimeout(() => {
         connect();
@@ -57,9 +63,11 @@ export function useTaskWebSocket(onTaskEvent) {
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     connect();
 
     return () => {
+      isMountedRef.current = false;
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
       }

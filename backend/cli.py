@@ -34,7 +34,7 @@ except ImportError:
 API_URL = os.getenv("API_URL", "http://localhost:8000")
 CLI_SECRET = os.getenv("CLI_SECRET_KEY", "cli-internal-access-key-rip")
 
-def notify_websocket_server(event: str, data: dict = None) -> bool:
+def notify_websocket_server(event: str, data: dict = None):
     """
     Служебная отправка сигнала серверу для трансляции в WebSocket.
     Эндпоинт /api/internal/broadcast является внутренним и скрыт из Swagger.
@@ -47,36 +47,75 @@ def notify_websocket_server(event: str, data: dict = None) -> bool:
     payload = json.dumps({"event": event, "data": data or {}}).encode("utf-8")
     try:
         req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=1.5):
-            return True
-    except Exception:
-        return False
+        with urllib.request.urlopen(req, timeout=2.0):
+            return True, None
+    except urllib.error.HTTPError as e:
+        return False, f"HTTP {e.code} ({e.reason})"
+    except Exception as e:
+        return False, str(e)
 
-def get_or_create_user(db, username: str) -> User:
-    user = db.query(User).filter(User.username == username).first()
-    if not user:
-        user = User(
-            username=username,
-            email=f"{username}@bmstu.ru",
-            hashed_password=hash_password("password123")
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
+def resolve_target_user(db, explicit_username: str = None, create_if_missing: bool = True):
+    """
+    Выбирает пользователя для CLI-операции:
+    - Если передан --user, ищет (или создает) указанного пользователя.
+    - Если --user не указан: берет последнего зарегистрированного в БД пользователя
+      (чтобы задачи сразу попадали в активный аккаунт из браузера),
+      а если в БД еще никого нет — создает 'student' / 'password123'.
+    """
+    if explicit_username:
+        user = db.query(User).filter(User.username == explicit_username).first()
+        if not user and create_if_missing:
+            user = User(
+                username=explicit_username,
+                email=f"{explicit_username}@bmstu.ru",
+                hashed_password=hash_password("password123")
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            print(f"[*] Создан новый пользователь '{user.username}' (пароль: password123)")
+        return user
+
+    users = db.query(User).order_by(User.id.desc()).all()
+    if users:
+        return users[0]
+
+    if not create_if_missing:
+        return None
+
+    user = User(
+        username="student",
+        email="student@bmstu.ru",
+        hashed_password=hash_password("password123")
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    print("[*] Создан тестовый пользователь по умолчанию: логин 'student', пароль 'password123'")
     return user
+
+def print_ws_status(ok: bool, err: str):
+    if ok:
+        print("[WS] Оповещение отправлено — интерфейс в браузере обновлен в реальном времени.")
+    else:
+        print(f"[!] WebSocket-оповещение не отправлено ({err}).")
+        print("    Если сервер запущен в Docker, убедитесь, что образ пересобран (docker compose up --build)")
+        print("    и команда запускается через: docker compose exec backend python cli.py ...")
 
 def cmd_list(args):
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
-        user = db.query(User).filter(User.username == args.user).first()
+        user = resolve_target_user(db, args.user, create_if_missing=False)
         if not user:
-            print(f"Пользователь '{args.user}' не найден в базе данных.")
+            msg = f"Пользователь '{args.user}' не найден." if args.user else "В базе данных пока нет пользователей."
+            print(msg)
             return
 
         tasks = db.query(Task).filter(Task.user_id == user.id).order_by(Task.is_completed.asc(), Task.id.desc()).all()
+        print(f"Пользователь: {user.username} (ID: {user.id})")
         if not tasks:
-            print(f"Список задач пользователя '{args.user}' пуст.")
+            print("Список задач пуст.")
             return
 
         print("-" * 75)
@@ -95,7 +134,7 @@ def cmd_add(args):
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
-        user = get_or_create_user(db, args.user)
+        user = resolve_target_user(db, args.user, create_if_missing=True)
         task = Task(
             title=args.title,
             description=args.desc if args.desc else None,
@@ -107,9 +146,8 @@ def cmd_add(args):
         db.commit()
         db.refresh(task)
 
-        print(f"[OK] Задача #{task.id} '{task.title}' успешно создана в базе данных.")
+        print(f"[OK] Задача #{task.id} '{task.title}' добавлена для пользователя '{user.username}'.")
 
-        # Оповещение WebSocket клиентов
         task_data = {
             "id": task.id,
             "title": task.title,
@@ -117,10 +155,12 @@ def cmd_add(args):
             "is_completed": task.is_completed,
             "priority": task.priority,
             "deadline": task.deadline.isoformat() if task.deadline else None,
-            "user_id": task.user_id
+            "user_id": task.user_id,
+            "created_at": task.created_at.isoformat() if task.created_at else None,
+            "updated_at": task.updated_at.isoformat() if task.updated_at else None
         }
-        if notify_websocket_server("task_created", task_data):
-            print("[WS] Оповещение успешно отправлено подключенным веб-клиентам!")
+        ok, err = notify_websocket_server("task_created", task_data)
+        print_ws_status(ok, err)
     finally:
         db.close()
 
@@ -128,19 +168,19 @@ def cmd_clear_completed(args):
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
-        user = db.query(User).filter(User.username == args.user).first()
+        user = resolve_target_user(db, args.user, create_if_missing=False)
         if not user:
-            print(f"Пользователь '{args.user}' не найден.")
+            msg = f"Пользователь '{args.user}' не найден." if args.user else "В базе данных нет пользователей."
+            print(msg)
             return
 
         count = db.query(Task).filter(Task.user_id == user.id, Task.is_completed == True).delete(synchronize_session=False)
         db.commit()
 
-        print(f"[OK] База данных: удалено {count} выполненных задач для пользователя '{user.username}'.")
+        print(f"[OK] Удалено {count} выполненных задач для пользователя '{user.username}'.")
 
-        # Оповещение WebSocket клиентов
-        if notify_websocket_server("tasks_cleared", {"deleted_count": count, "user_id": user.id}):
-            print("[WS] Оповещение отправлено: список задач обновлен во всех открытых вкладках.")
+        ok, err = notify_websocket_server("tasks_cleared", {"deleted_count": count, "user_id": user.id})
+        print_ws_status(ok, err)
     finally:
         db.close()
 
@@ -148,7 +188,7 @@ def cmd_seed(args):
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
-        user = get_or_create_user(db, args.user)
+        user = resolve_target_user(db, args.user, create_if_missing=True)
 
         sample_tasks = [
             ("Сдать лабораторную работу по РИП", "Защитить клиент-серверное приложение на FastAPI и React", "high", False, 2),
@@ -172,11 +212,10 @@ def cmd_seed(args):
             added += 1
 
         db.commit()
-        print(f"[OK] База данных: успешно добавлено {added} тестовых задач для '{user.username}'.")
+        print(f"[OK] Добавлено {added} тестовых задач для пользователя '{user.username}'.")
 
-        # Оповещение WebSocket клиентов
-        if notify_websocket_server("tasks_seeded", {"count": added, "user_id": user.id}):
-            print("[WS] Оповещение отправлено: задачи мгновенно отобразились на клиенте.")
+        ok, err = notify_websocket_server("tasks_seeded", {"count": added, "user_id": user.id})
+        print_ws_status(ok, err)
     finally:
         db.close()
 
@@ -187,24 +226,20 @@ def main():
     )
     subparsers = parser.add_subparsers(dest="command", help="Команды")
 
-    # list
     p_list = subparsers.add_parser("list", help="Вывести список задач в консоль")
-    p_list.add_argument("--user", default="student", help="Имя пользователя (по умолчанию: student)")
+    p_list.add_argument("--user", default=None, help="Имя пользователя (если не указано — берется активный из БД)")
 
-    # add
     p_add = subparsers.add_parser("add", help="Создать новую задачу напрямую в БД")
     p_add.add_argument("title", help="Название задачи")
     p_add.add_argument("--desc", default="", help="Описание задачи")
     p_add.add_argument("--priority", choices=["low", "medium", "high"], default="medium", help="Приоритет")
-    p_add.add_argument("--user", default="student", help="Имя пользователя (по умолчанию: student)")
+    p_add.add_argument("--user", default=None, help="Имя пользователя (если не указано — берется активный из БД)")
 
-    # clear-completed
     p_clear = subparsers.add_parser("clear-completed", help="Очистить выполненные задачи из БД")
-    p_clear.add_argument("--user", default="student", help="Имя пользователя (по умолчанию: student)")
+    p_clear.add_argument("--user", default=None, help="Имя пользователя (если не указано — берется активный из БД)")
 
-    # seed
     p_seed = subparsers.add_parser("seed", help="Наполнить БД тестовыми задачами")
-    p_seed.add_argument("--user", default="student", help="Имя пользователя (по умолчанию: student)")
+    p_seed.add_argument("--user", default=None, help="Имя пользователя (если не указано — берется активный из БД)")
 
     args = parser.parse_args()
 

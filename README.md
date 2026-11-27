@@ -160,4 +160,4 @@ docker compose exec backend python cli.py seed
 docker compose exec backend python cli.py clear-completed
 ```
 
-*Тестовый пользователь по умолчанию:* логин `student`, пароль `password123`.
+*Выбор пользователя:* если флаг `--user` не указан, CLI автоматически выбирает зарегистрированного пользователя из БД (а если БД пустая — создает `student` / `password123`). При необходимости можно указать конкретного пользователя явно: `--user <логин>`.
